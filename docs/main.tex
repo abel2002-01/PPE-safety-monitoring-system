@@ -2,6 +2,7 @@
 
 % ----- Packages -----
 \usepackage[utf8]{inputenc}
+\usepackage{amsmath}
 \usepackage[margin=1in]{geometry}
 \usepackage{graphicx}
 \usepackage{booktabs}
@@ -9,6 +10,7 @@
 \usepackage{xcolor}
 \usepackage{listings}
 \usepackage{caption}
+\usepackage{subcaption}
 \usepackage{float}
 \usepackage{enumitem}
 \hypersetup{colorlinks=true, linkcolor=blue, urlcolor=blue, citecolor=blue}
@@ -24,14 +26,16 @@
 \begin{abstract}
 We present a real-time computer-vision system that detects personal protective
 equipment (PPE) on construction sites---hardhats, safety vests, and masks, together
-with their ``missing'' counterparts. A COCO-pretrained YOLOv8n model is fine-tuned via
-transfer learning on a 10-class PPE dataset and exported to optimized inference engines
+with their ``missing'' counterparts. A COCO-pretrained \textbf{YOLOv8s} model is fine-tuned via
+transfer learning on a curated 10-class PPE dataset and exported to optimized inference engines
 (ONNX, OpenVINO, TensorRT). The model is wrapped in a polished Gradio
 \emph{safety-monitoring} application: live webcam/image/video input, ByteTrack per-worker
 tracking, a spoken-voice alarm and HAZARD/SAFE banner, a 0--100 Safety Score, a downloadable
-violation audit log, and compliance analytics. We deploy on Hugging Face Spaces and report
-detection accuracy (mAP) and a cross-backend latency/throughput comparison demonstrating
-the value of inference optimization.
+violation audit log, and compliance analytics. A GitHub Actions CI pipeline validates code
+quality on every commit. We deploy on Hugging Face Spaces and report
+detection accuracy (mAP@0.5\,=\,0.653) and a cross-backend latency/throughput comparison
+(PyTorch\,GPU: 47.4\,FPS; OpenVINO\,CPU: 14.1\,FPS) demonstrating the value of inference
+optimization.
 \end{abstract}
 
 \tableofcontents
@@ -212,9 +216,14 @@ Gloves & 0.428 & fewer training samples \\
 
 \begin{figure}[H]
   \centering
-  % \includegraphics[width=0.55\linewidth]{confusion_matrix.png}
-  \fbox{confusion\_matrix.png}
-  \caption{Confusion matrix (from \texttt{runs/val}).}
+  \includegraphics[width=0.60\linewidth]{confusion_matrix_normalized.png}
+  \caption{Normalized confusion matrix (validation set, YOLOv8s, 10-class PPE dataset).}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\linewidth]{results.png}
+  \caption{Training curves: box, classification, and distribution-focal (DFL) losses (train and validation), with precision, recall, mAP@0.5 and mAP@0.5:0.95 rising over training.}
 \end{figure}
 
 \subsection{Inference benchmark (optimization)}
@@ -235,17 +244,87 @@ TensorRT (GPU) & --- & --- & \texttt{tensorrt} pkg not installed \\
 Results from \texttt{src/benchmark.py} / \texttt{docs/figures/benchmark.csv}.}
 \end{table}
 
+\subsection{Application screenshots}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\linewidth]{app_screenshot.png}
+  \caption{The PPE Safety Monitor running on a live frame. The input (left) is analyzed and
+  the annotated output (right) localizes the worker and flags the missing PPE---%
+  \texttt{Person}, \texttt{NO-Hardhat}, \texttt{NO-Mask}, and \texttt{NO-Safety\,Vest}---%
+  driving the per-frame detection summary below. This violation state raises the HAZARD
+  banner, drops the Safety Score, fires the spoken-voice alarm, and appends a row to the
+  audit log (described in \S6).}
+  \label{fig:app}
+\end{figure}
+
 \subsection{Failure cases}
-We include 3--5 representative failures (see \texttt{figures/failure\_cases/}) and likely
-causes: \textbf{(1)} occluded hardhat mistaken for bare head; \textbf{(2)} small/distant
-workers missed due to limited resolution; \textbf{(3)} low-light/backlit frames reducing
-confidence; \textbf{(4)} high-visibility clothing confused with a safety vest;
-\textbf{(5)} crowded scenes with overlapping boxes lost to NMS.
+To probe robustness we ran \texttt{src/evaluate.py}, which automatically flags test images
+that yield empty or low-confidence predictions and copies them to
+\texttt{figures/failure\_cases/}. Figure~\ref{fig:failures} shows five representative cases.
+Crucially, the failures are \emph{not random}: they cluster into three diagnosable groups,
+each pointing to a concrete improvement.
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}{0.31\linewidth}
+    \includegraphics[width=\linewidth,height=2.6cm]{failure_cases/failure_1.jpg}
+    \caption{Tiny, top-down worker}
+  \end{subfigure}\hfill
+  \begin{subfigure}{0.31\linewidth}
+    \includegraphics[width=\linewidth,height=2.6cm]{failure_cases/failure_2.jpg}
+    \caption{Out-of-domain (bookstore)}
+  \end{subfigure}\hfill
+  \begin{subfigure}{0.31\linewidth}
+    \includegraphics[width=\linewidth,height=2.6cm]{failure_cases/failure_3.jpg}
+    \caption{Studio product shot}
+  \end{subfigure}
+
+  \vspace{4pt}
+  \begin{subfigure}{0.31\linewidth}
+    \includegraphics[width=\linewidth,height=2.6cm]{failure_cases/failure_4.jpg}
+    \caption{Machinery-only quarry}
+  \end{subfigure}\hfill
+  \begin{subfigure}{0.31\linewidth}
+    \includegraphics[width=\linewidth,height=2.6cm]{failure_cases/failure_5.jpg}
+    \caption{No human subjects}
+  \end{subfigure}
+  \caption{Five representative failure cases surfaced by \texttt{src/evaluate.py}
+  (empty/low-confidence predictions on the test split).}
+  \label{fig:failures}
+\end{figure}
+
+\noindent\textbf{Group 1 --- small, distant, oddly-posed workers (a).} The lone worker
+sits deep inside a dark industrial structure, photographed top-down and occupying only a
+few dozen pixels. At 640$\times$640 the body collapses to a handful of cells, below the
+detector's effective resolution, and the overhead viewpoint is unlike any training pose.
+\emph{Cause:} small-object scale + viewpoint shift. \emph{Fix:} higher input resolution
+(e.g.\ 960 or 1280), a P2 small-object head, and tiling at inference.
+
+\noindent\textbf{Group 2 --- out-of-domain dataset noise (b, c).} A children's bookstore
+(b) and a studio catalog photo of a wheel loader on a white backdrop (c) contain no
+construction workers and no PPE at all. The model correctly returns (near-)empty
+predictions, so these are \emph{label/distribution noise} rather than true model errors:
+the Roboflow export includes scraped images that do not match the deployment domain.
+\emph{Cause:} noisy training distribution. \emph{Fix:} a data-cleaning pass to drop
+PPE-irrelevant scenes (extends the \S3.3 curation), improving the signal-to-noise ratio.
+
+\noindent\textbf{Group 3 --- machinery-dominated scenes with no/tiny humans (d, e).}
+Quarry scenes dominated by excavators, wheel loaders, and dump trucks with no clearly
+visible workers. With the long-tail vehicle classes deliberately dropped during cleaning
+(\S3.3), the model has little to assert here, and any distant operator inside a cab is
+occluded by glass and framing. \emph{Cause:} subject absence/occlusion in
+vehicle-centric frames. \emph{Fix:} these frames carry no PPE-compliance signal and could
+be excluded from PPE evaluation; cab-operator monitoring would need a dedicated dataset.
+
+\noindent Beyond these, expected hard cases remain: occluded hardhats mistaken for bare
+heads, backlit/low-light frames lowering confidence, high-visibility clothing confused with
+a safety vest, and crowded scenes where overlapping boxes are suppressed by NMS.
 
 \subsection{Limitations and future work}
-Limited to the dataset's domain and lighting; nano model trades accuracy for speed.
-Future work: larger backbone or higher input resolution, more diverse data
-(night/rain), tracking for temporal smoothing, and on-device deployment.
+The detector is limited to the dataset's domain and lighting conditions.
+Future work: a larger backbone (YOLOv8m/l) or higher input resolution for small/distant
+workers, more diverse training data (night, rain, different geographies), temporal smoothing
+via Kalman filtering, and on-device deployment (Jetson, Raspberry Pi).
 
 % =====================================================================
 \section{Deployment}
@@ -253,7 +332,28 @@ The app is deployed on \textbf{Hugging Face Spaces} (Gradio SDK, CPU tier) using
 OpenVINO export for fast CPU inference. Users access it in a browser---webcam for a live
 demo, or image/video upload as a robust fallback. The same repository runs locally with
 automatic GPU acceleration (TensorRT/ONNX-CUDA). See \texttt{app/README.md} for the Space
-configuration. \textbf{App URL:} \textit{add link}.
+configuration.
+
+\begin{itemize}[nosep]
+  \item \textbf{HF Space:} \url{https://huggingface.co/spaces/Abel84/ppe-safety-monitor}
+  \item \textbf{GitHub:} \url{https://github.com/abel2002-01/PPE-safety-monitoring-system}
+\end{itemize}
+
+\subsection{Project management, version control, and CI}
+The project follows a standard engineering workflow. \textbf{Version control:} all code,
+configuration, and documentation are tracked in \textbf{Git/GitHub}. \textbf{Project
+management:} tasks are tracked on a \textbf{GitHub Projects} board (problem definition $\rightarrow$
+data prep $\rightarrow$ training $\rightarrow$ evaluation $\rightarrow$ deployment).
+\textbf{Continuous integration:} a \textbf{GitHub Actions} workflow
+(\texttt{.github/workflows/ci.yml}) runs on every push and pull request to \texttt{main};
+it lints every source file with \texttt{ruff} and syntax-compiles the whole codebase with
+\texttt{python -m compileall}, so broken imports or syntax errors never reach the main
+branch. \textbf{Documentation} is authored in \LaTeX{} on \textbf{Overleaf}. The repository
+is structured for reproducibility---\texttt{src/} (train, export, benchmark, evaluate,
+voice generation), \texttt{app/} (Gradio UI + slim Spaces requirements),
+\texttt{assets/} (bundled voice clips and examples), and \texttt{docs/} (this report and
+all figures)---with model weights and datasets kept out of history and shipped via the
+deployment artifacts.
 
 % =====================================================================
 \section{Conclusion}
@@ -272,6 +372,7 @@ paths to further accuracy and robustness improvements.
 \bibitem{tensorrt} NVIDIA. \emph{TensorRT}. \url{https://developer.nvidia.com/tensorrt}
 \bibitem{gradio} Abid, A.\ et al.\ \emph{Gradio: Hassle-Free ML Demos}. \url{https://gradio.app}
 \bibitem{roboflow} Roboflow Universe. \emph{Construction Site Safety Dataset}. \url{https://universe.roboflow.com}
+\bibitem{bytetrack} Zhang, Y.\ et al.\ \emph{ByteTrack: Multi-Object Tracking by Associating Every Detection Box}. ECCV 2022.
 \end{thebibliography}
 
 \end{document}
