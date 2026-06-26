@@ -1,0 +1,45 @@
+# YOLOv8 dataset config — Construction Site Safety (PPE) detection.
+#
+# The raw images are NOT committed (see .gitignore). Pull them at build time:
+#   python src/get_data.py          # uses Roboflow API (needs ROBOFLOW_API_KEY)
+# Roboflow exports its own data.yaml into data/PPE/ with absolute paths; this file
+# documents the canonical class set and is used as a fallback / reference.
+#
+# Source: Roboflow Universe — "Construction Site Safety" v30 (YOLOv8 export), CC BY 4.0.
+# 25 classes, 717 images (521 train / 114 valid / 82 test). The PPE-relevant classes
+# (Hardhat, NO-Hardhat, Safety Vest, NO-Safety Vest, Person, Mask, NO-Mask) all have
+# 100+ instances; the equipment/vehicle classes are long-tail extras from the source set.
+# The authoritative config used for training is data/PPE/data.yaml (written by Roboflow).
+
+path: PPE              # dataset root, relative to this file (data/PPE)
+train: train/images
+val: valid/images
+test: test/images
+
+nc: 25
+names:
+  0: Excavator
+  1: Gloves
+  2: Hardhat
+  3: Ladder
+  4: Mask
+  5: NO-Hardhat
+  6: NO-Mask
+  7: NO-Safety Vest
+  8: Person
+  9: SUV
+  10: Safety Cone
+  11: Safety Vest
+  12: bus
+  13: dump truck
+  14: fire hydrant
+  15: machinery
+  16: mini-van
+  17: sedan
+  18: semi
+  19: trailer
+  20: truck and trailer
+  21: truck
+  22: van
+  23: vehicle
+  24: wheel loader

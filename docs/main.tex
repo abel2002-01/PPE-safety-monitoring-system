@@ -1,0 +1,277 @@
+\documentclass[11pt]{article}
+
+% ----- Packages -----
+\usepackage[utf8]{inputenc}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{enumitem}
+\hypersetup{colorlinks=true, linkcolor=blue, urlcolor=blue, citecolor=blue}
+\graphicspath{{figures/}}
+
+\title{\textbf{Real-Time PPE / Construction-Safety Detection}\\
+\large A Computer Vision Capstone using YOLOv8 and Optimized Inference}
+\author{Tsegaye Abel}
+\date{June 2026}
+
+\begin{document}
+\maketitle
+\begin{abstract}
+We present a real-time computer-vision system that detects personal protective
+equipment (PPE) on construction sites---hardhats, safety vests, and masks, together
+with their ``missing'' counterparts. A COCO-pretrained YOLOv8n model is fine-tuned via
+transfer learning on a 10-class PPE dataset and exported to optimized inference engines
+(ONNX, OpenVINO, TensorRT). The model is wrapped in a polished Gradio
+\emph{safety-monitoring} application: live webcam/image/video input, ByteTrack per-worker
+tracking, a spoken-voice alarm and HAZARD/SAFE banner, a 0--100 Safety Score, a downloadable
+violation audit log, and compliance analytics. We deploy on Hugging Face Spaces and report
+detection accuracy (mAP) and a cross-backend latency/throughput comparison demonstrating
+the value of inference optimization.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% =====================================================================
+\section{Introduction}
+\textbf{Motivation.} Construction is among the most hazardous industries, and a large
+share of injuries trace back to missing or improperly worn personal protective
+equipment. Manual monitoring of PPE compliance is labor-intensive and error-prone.
+Automating it with computer vision lets a single safety officer monitor many camera
+feeds and receive instant alerts.
+
+\textbf{Goals and objectives.} (i) Build a reliable real-time PPE detector via transfer
+learning; (ii) make inference fast enough for live use through model optimization
+(ONNX/OpenVINO/TensorRT); (iii) deliver a deployed, easy-to-use web application.
+
+\textbf{Related work.} Single-stage detectors (the YOLO family) dominate real-time
+object detection by predicting boxes and classes in one pass. Pretrained backbones
+(COCO) transfer well to specialized domains with modest data. Hardware-aware runtimes
+(OpenVINO for CPUs, TensorRT for NVIDIA GPUs, ONNX Runtime as a portable bridge)
+accelerate inference without retraining.
+
+\textbf{Contributions.} (1) A fine-tuned YOLOv8s PPE detector on a data-centrically
+curated 10-class subset; (2) a backend-agnostic inference layer that auto-selects the
+fastest engine available, with a measured PyTorch/ONNX/OpenVINO benchmark; (3) a
+\emph{safety-monitoring system} adding ByteTrack per-worker tracking, a spoken-voice
+alarm, a Safety Score, an audit log/CSV, and analytics; (4) a deployed Gradio app on
+Hugging Face Spaces.
+
+% =====================================================================
+\section{Problem Statement}
+Given a live image or video stream of a construction site, automatically localize people
+and detect whether each is wearing the required PPE (hardhat and safety vest), so that
+safety officers can identify non-compliance in real time. Formally, the system maps an
+input frame to a set of bounding boxes, each with a class label and confidence score,
+and aggregates the PPE-relevant labels (Hardhat, NO-Hardhat, Safety Vest,
+NO-Safety Vest, Person, Mask, NO-Mask) into a per-frame compliance verdict. The training
+set additionally contains construction equipment and vehicle classes (25 classes total)
+that the detector learns to localize but which do not affect the compliance logic.
+
+% =====================================================================
+\section{Methodology}
+\subsection{Approach}
+We adopt the \textbf{YOLOv8} family for its strong speed/accuracy trade-off on modest
+hardware. Starting from COCO-pretrained weights, we apply \textbf{transfer learning}: the
+detection head is adapted to the PPE classes and the network is fine-tuned end-to-end at
+a low learning rate. We first established a YOLOv8n baseline, then improved accuracy with
+two changes: (i) a \textbf{data-centric cleaning} step (\S3.3) and (ii) the larger
+\textbf{YOLOv8s} backbone, trained for more epochs.
+
+\subsection{Data-centric cleaning}
+The raw export contains 25 classes, but $\approx$15 are sparse vehicle/equipment classes
+(1--122 instances each) irrelevant to PPE compliance. Their poor per-class AP dragged the
+mean mAP down and wasted model capacity. We therefore curate a \textbf{10-class
+PPE-focused subset}---Hardhat, NO-Hardhat, Mask, NO-Mask, Safety Vest, NO-Safety Vest,
+Person, Safety Cone, Gloves, Ladder---by remapping the labels and dropping the rest
+(\texttt{src/clean\_data.py}), keeping 4{,}777 of 5{,}570 boxes. This both raises mean mAP
+and focuses the detector on safety-relevant objects.
+
+\subsection{Experimental setup}
+\begin{itemize}[nosep]
+  \item \textbf{Hardware:} NVIDIA GeForce RTX 3050 Laptop GPU (6\,GB), CUDA 12.8.
+  \item \textbf{Software:} Python 3.12, Ultralytics YOLOv8, ONNX Runtime, OpenVINO,
+  TensorRT, Gradio.
+  \item \textbf{Model:} YOLOv8s (COCO-pretrained), image size 640, batch 12 (AMP mixed
+  precision to fit 6\,GB), up to 100 epochs with early stopping (patience 30), seed 42.
+  \item \textbf{Data:} Roboflow ``Construction Site Safety'' v30 (CC BY 4.0), 717 images
+  split 521/114/82 train/validation/test; curated to 10 PPE-focused classes (\S3.3).
+\end{itemize}
+
+\subsection{Evaluation metrics}
+Detection quality: \textbf{mAP@0.5} and \textbf{mAP@0.5:0.95}, with per-class precision
+and recall and a confusion matrix. Runtime quality: mean latency (ms) and throughput
+(FPS) per inference backend.
+
+% =====================================================================
+\section{Proposed Solution}
+The system is a complete \textbf{safety-monitoring application}, not merely a detector.
+Its components work together:
+\begin{enumerate}[nosep]
+  \item \textbf{Detector} --- the fine-tuned YOLOv8s model producing boxes/labels.
+  \item \textbf{Optimized inference layer} --- the model is exported to ONNX, OpenVINO,
+  and TensorRT; a resolver picks the fastest artifact present (TensorRT $>$ PyTorch on
+  GPU; OpenVINO $>$ ONNX on CPU), exposing one uniform \texttt{predict()}/\texttt{track()} API.
+  \item \textbf{Tracking + per-worker association} --- \textbf{ByteTrack} assigns a
+  persistent ID to each person; a containment heuristic links each ``NO-Hardhat'' /
+  ``NO-Safety Vest'' / ``NO-Mask'' box to the worker it overlaps, so alerts read
+  ``Worker \#3 --- no hardhat''.
+  \item \textbf{Alert engine} --- a structured \texttt{compliance\_report()} yields a
+  \textbf{Safety Score} (0--100), a \textbf{HAZARD/SAFE} status, and a \textbf{spoken-voice
+  alarm} (pre-rendered WAV clips) triggered on a safe$\rightarrow$hazard transition.
+  \item \textbf{Audit + analytics} --- a timestamped \textbf{violation log} (exportable as
+  CSV) and a per-class \textbf{detection bar chart} give a compliance-officer dashboard.
+  \item \textbf{Application} --- a Gradio UI (image/webcam/video) ties these together.
+\end{enumerate}
+
+% =====================================================================
+\section{System Architecture}
+\begin{figure}[H]
+  \centering
+  % Replace with an exported architecture diagram if available.
+  \fbox{\parbox{0.92\linewidth}{\centering\vspace{4pt}
+  Input (webcam / image / video) $\rightarrow$ Preprocess (resize 640)
+  $\rightarrow$ \textbf{YOLOv8s} via best backend (TensorRT / PyTorch / OpenVINO)
+  $\rightarrow$ NMS $\rightarrow$ \textbf{ByteTrack} (IDs) $\rightarrow$ PPE$\leftrightarrow$worker
+  association $\rightarrow$ \textbf{compliance\_report} (Safety Score, status)
+  $\rightarrow$ \{Overlay, HAZARD banner, voice alarm, audit log, analytics\}
+  $\rightarrow$ Gradio UI
+  \vspace{4pt}}}
+  \caption{High-level data flow. The inference backend is selected at load time; tracking,
+  the alert engine, and the dashboard are backend-agnostic.}
+  \label{fig:arch}
+\end{figure}
+Components: \texttt{src/detect.py} (backend resolver, \texttt{compliance\_report},
+\texttt{track}, \texttt{assign\_ppe\_to\_workers}), \texttt{app/app.py} (UI + alert/audit
+wiring), \texttt{src/make\_voice.py} (voice-clip generation), \texttt{src/train.py},
+\texttt{src/export.py}, \texttt{src/benchmark.py}, \texttt{src/evaluate.py}.
+
+% =====================================================================
+\section{Implementation Details}
+\textbf{Hardware:} RTX 3050 (6\,GB) for training/GPU inference; deployment on a CPU
+Hugging Face Space. \textbf{Software:} as in \S3.2. \textbf{Training} uses Ultralytics
+with AMP and a batch sized for 6\,GB. \textbf{Export} (\texttt{src/export.py}) emits
+\texttt{best.onnx} (opset 12, simplified), \texttt{best\_openvino\_model/}, and---if a
+CUDA GPU and \texttt{tensorrt} are present---\texttt{best.engine} (FP16). The app loads
+whichever exists, so the same code runs fast on both a laptop GPU and a CPU server.
+
+\begin{lstlisting}[language=Python, basicstyle=\ttfamily\small, frame=single,
+  caption={Backend auto-selection priority (src/detect.py).}]
+# TensorRT (GPU) > PyTorch (.pt, always loads) > OpenVINO (CPU) > ONNX
+for path, label in candidates:
+    if path.exists():
+        return path, label
+\end{lstlisting}
+
+\textbf{Monitoring features.} The \textbf{Safety Score} is
+$100 \times (\text{compliant workers} / \text{total workers})$ when tracking is active,
+else $100 \times \text{present} / (\text{present}+\text{missing})$. \textbf{Voice alerts}
+are pre-rendered to WAV with offline TTS (\texttt{src/make\_voice.py}, pyttsx3) and bundled
+so the CPU Space needs no TTS engine; in the live stream they fire only on a
+safe$\rightarrow$hazard \emph{transition} (tracked via Gradio \texttt{State}) to avoid
+replaying every frame. \textbf{Per-worker} association links a missing-PPE box to a tracked
+person when the box's area lies $>$50\% inside the person box. The \textbf{audit log} is a
+\texttt{State} list rendered in a \texttt{Dataframe} and exportable to CSV; \textbf{analytics}
+is a \texttt{BarPlot} of per-class counts. All tracking/association is wrapped in
+\texttt{try/except} so the app degrades gracefully to frame-level detection.
+
+% =====================================================================
+\section{Results}
+\subsection{Detection accuracy}
+\begin{table}[H]
+\centering
+\begin{tabular}{lcc}
+\toprule
+Metric & Value & Note \\
+\midrule
+mAP@0.5 & \textbf{0.653} & mean over 10 classes \\
+mAP@0.5:0.95 & \textbf{0.417} & \\
+Precision & 0.799 & \\
+Recall & 0.623 & \\
+\midrule
+\multicolumn{3}{l}{\textit{Per-class mAP@0.5 (core PPE classes):}} \\
+Safety Cone & 0.849 & \\
+Mask & 0.814 & \\
+Hardhat & 0.761 & \\
+Person & 0.736 & \\
+Safety Vest & 0.680 & \\
+NO-Safety Vest & 0.648 & \\
+NO-Hardhat & 0.564 & \\
+NO-Mask & 0.529 & \\
+Ladder & 0.520 & \\
+Gloves & 0.428 & fewer training samples \\
+\bottomrule
+\end{tabular}
+\caption{Validation metrics. YOLOv8s, 10-class PPE clean dataset (717 images), best epoch 74/100.}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  % \includegraphics[width=0.55\linewidth]{confusion_matrix.png}
+  \fbox{confusion\_matrix.png}
+  \caption{Confusion matrix (from \texttt{runs/val}).}
+\end{figure}
+
+\subsection{Inference benchmark (optimization)}
+\begin{table}[H]
+\centering
+\begin{tabular}{lccl}
+\toprule
+Backend & Latency (ms) & FPS & Notes \\
+\midrule
+PyTorch (GPU) & \textbf{21.1} & \textbf{47.4} & RTX 3050, CUDA 12.8 \\
+ONNX Runtime (CPU) & --- & --- & portable; CUDA EP available \\
+OpenVINO (CPU) & 71.1 & 14.1 & HF Spaces deploy path \\
+TensorRT (GPU) & --- & --- & \texttt{tensorrt} pkg not installed \\
+\bottomrule
+\end{tabular}
+\caption{Cross-backend inference speed (imgsz=640, 30 runs). PyTorch GPU is
+3.4$\times$ faster than OpenVINO CPU; OpenVINO enables deployment on free CPU servers.
+Results from \texttt{src/benchmark.py} / \texttt{docs/figures/benchmark.csv}.}
+\end{table}
+
+\subsection{Failure cases}
+We include 3--5 representative failures (see \texttt{figures/failure\_cases/}) and likely
+causes: \textbf{(1)} occluded hardhat mistaken for bare head; \textbf{(2)} small/distant
+workers missed due to limited resolution; \textbf{(3)} low-light/backlit frames reducing
+confidence; \textbf{(4)} high-visibility clothing confused with a safety vest;
+\textbf{(5)} crowded scenes with overlapping boxes lost to NMS.
+
+\subsection{Limitations and future work}
+Limited to the dataset's domain and lighting; nano model trades accuracy for speed.
+Future work: larger backbone or higher input resolution, more diverse data
+(night/rain), tracking for temporal smoothing, and on-device deployment.
+
+% =====================================================================
+\section{Deployment}
+The app is deployed on \textbf{Hugging Face Spaces} (Gradio SDK, CPU tier) using the
+OpenVINO export for fast CPU inference. Users access it in a browser---webcam for a live
+demo, or image/video upload as a robust fallback. The same repository runs locally with
+automatic GPU acceleration (TensorRT/ONNX-CUDA). See \texttt{app/README.md} for the Space
+configuration. \textbf{App URL:} \textit{add link}.
+
+% =====================================================================
+\section{Conclusion}
+We delivered an end-to-end, deployed PPE-detection system: transfer-learned YOLOv8,
+hardware-optimized inference with a measured speedup, and a polished, real-time Gradio
+application with compliance reporting. The project demonstrates that accurate, real-time
+safety monitoring is achievable on commodity hardware and deployable for free, with clear
+paths to further accuracy and robustness improvements.
+
+% =====================================================================
+\begin{thebibliography}{9}
+\bibitem{yolov8} Jocher, G.\ et al.\ \emph{Ultralytics YOLOv8}. \url{https://github.com/ultralytics/ultralytics}
+\bibitem{coco} Lin, T.-Y.\ et al.\ \emph{Microsoft COCO: Common Objects in Context}. ECCV 2014.
+\bibitem{onnx} \emph{ONNX: Open Neural Network Exchange}. \url{https://onnx.ai}
+\bibitem{openvino} Intel. \emph{OpenVINO Toolkit}. \url{https://docs.openvino.ai}
+\bibitem{tensorrt} NVIDIA. \emph{TensorRT}. \url{https://developer.nvidia.com/tensorrt}
+\bibitem{gradio} Abid, A.\ et al.\ \emph{Gradio: Hassle-Free ML Demos}. \url{https://gradio.app}
+\bibitem{roboflow} Roboflow Universe. \emph{Construction Site Safety Dataset}. \url{https://universe.roboflow.com}
+\end{thebibliography}
+
+\end{document}

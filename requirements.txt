@@ -1,0 +1,22 @@
+# Full development environment (training + export + benchmarking + app).
+# For the slim Hugging Face Spaces (CPU) deploy deps, see app/requirements.txt.
+#
+# GPU note (local RTX 3050, CUDA 12.8):
+#   Install a CUDA build of torch FIRST, then this file. e.g.
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+#   (cu124 wheels run fine on a CUDA 12.8 driver.)
+
+ultralytics>=8.2.0          # YOLOv8 training / export / val
+onnx>=1.16.0
+onnxslim>=0.1.31
+onnxruntime>=1.18.0         # swap for onnxruntime-gpu locally for CUDA EP
+openvino>=2024.2.0          # fast CPU inference (HF Spaces deploy path)
+gradio>=4.44.0              # web app
+opencv-python>=4.9.0
+numpy>=1.26.0
+pandas>=2.2.0               # benchmark table
+matplotlib>=3.8.0           # class-distribution + result plots
+roboflow>=1.1.0             # dataset download
+pyyaml>=6.0
+lap>=0.5.12                # ByteTrack data association (per-worker tracking)
+pyttsx3>=2.90              # offline TTS to generate voice-alert clips (build-time)

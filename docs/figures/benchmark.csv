@@ -1,0 +1,3 @@
+backend,latency_ms,fps,speedup
+PyTorch,21.09,47.4,3.37
+OpenVINO,71.08,14.1,1.00

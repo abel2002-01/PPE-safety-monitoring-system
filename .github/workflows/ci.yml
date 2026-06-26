@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-and-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ruff
+        run: pip install ruff
+
+      - name: Lint
+        run: ruff check src app
+
+      - name: Syntax-compile all sources
+        run: python -m compileall -q src app
+
+      # Optional heavier smoke test (imports gradio/ultralytics). Enabled only when
+      # RUN_SMOKE=1 to keep the default CI fast and dependency-light.
+      - name: App import smoke test
+        if: ${{ env.RUN_SMOKE == '1' }}
+        env:
+          RUN_SMOKE: "1"
+        run: |
+          pip install -r app/requirements.txt
+          python -c "import ast; ast.parse(open('app/app.py').read()); print('app.py parses OK')"

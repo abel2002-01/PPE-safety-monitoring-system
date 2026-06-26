@@ -1,0 +1,11 @@
+# Slim dependencies for the Hugging Face Spaces (CPU) deployment.
+# Torch CPU wheel is pulled automatically by ultralytics.
+ultralytics>=8.2.0
+openvino>=2024.2.0
+onnxruntime>=1.18.0
+gradio>=4.44.0
+opencv-python-headless>=4.9.0
+numpy>=1.26.0
+pandas>=2.2.0          # analytics chart + audit table
+lap>=0.5.12            # ByteTrack data association (per-worker tracking)
+# Voice alert WAVs are pre-generated and bundled in assets/audio/ (no TTS engine needed).
